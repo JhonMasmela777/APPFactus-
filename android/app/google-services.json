@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "838663495206",
+    "project_id": "appfactus-jcm-2026",
+    "storage_bucket": "appfactus-jcm-2026.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:838663495206:android:5f7e271d221a3b952f10e7",
+        "android_client_info": {
+          "package_name": "com.example.appfactus"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDeqaSLTOe4cnzxmVUADdf9pqc2os2i3cg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
