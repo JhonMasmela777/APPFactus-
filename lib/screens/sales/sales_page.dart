@@ -18,22 +18,40 @@ class _SalesPageState extends State<SalesPage> {
   final SalesService ventas = SalesService();
 
   final TextEditingController clienteController = TextEditingController();
-
+  final TextEditingController cedulaController = TextEditingController();
+  final TextEditingController telefonoController = TextEditingController();
+  final TextEditingController direccionController = TextEditingController();
   final TextEditingController abonoController = TextEditingController();
 
-  final Set<String> seleccionados = {};
+  final Map<String, int> cantidades = {};
+  final Map<String, List<String>> serialesSeleccionados = {};
+  final Map<String, TextEditingController> caracteristicasControllers = {};
 
   String metodoPago = 'Efectivo';
   bool guardando = false;
 
+  TextEditingController controladorCaracteristicas(Producto producto) {
+    return caracteristicasControllers.putIfAbsent(
+      producto.id,
+      () => TextEditingController(),
+    );
+  }
+
   @override
   void dispose() {
     clienteController.dispose();
+    cedulaController.dispose();
+    telefonoController.dispose();
+    direccionController.dispose();
     abonoController.dispose();
+
+    for (final controller in caracteristicasControllers.values) {
+      controller.dispose();
+    }
+
     super.dispose();
   }
 
-  // Formato de dinero con separador de miles.
   String dinero(double valor) {
     final numero = valor.toStringAsFixed(0);
 
@@ -45,14 +63,100 @@ class _SalesPageState extends State<SalesPage> {
     return '\$$formateado';
   }
 
-  // Obtener el abono como valor numérico.
   double obtenerAbono() {
     return double.tryParse(abonoController.text.replaceAll('.', '')) ?? 0;
   }
 
-  // Registrar una venta.
+  int cantidadSeleccionada(Producto producto) {
+    return cantidades[producto.id] ?? 0;
+  }
+
+  List<String> obtenerSerialesDisponibles(Producto producto) {
+    final lista =
+        producto.seriales
+            .map((s) => s.trim().toUpperCase())
+            .where((s) => s.isNotEmpty)
+            .toList();
+
+    if (lista.isEmpty && producto.serial.trim().isNotEmpty) {
+      return [producto.serial.trim().toUpperCase()];
+    }
+
+    return lista;
+  }
+
+  List<String> obtenerSerialesElegidos(Producto producto) {
+    return serialesSeleccionados[producto.id] ?? [];
+  }
+
+  bool tieneSeriales(Producto producto) {
+    return obtenerSerialesDisponibles(producto).isNotEmpty;
+  }
+
+  void cambiarCantidad(Producto producto, int nuevaCantidad) {
+    final int cantidad = nuevaCantidad.clamp(0, producto.cantidad).toInt();
+
+    setState(() {
+      if (cantidad == 0) {
+        cantidades.remove(producto.id);
+        serialesSeleccionados.remove(producto.id);
+        return;
+      }
+
+      cantidades[producto.id] = cantidad;
+
+      final elegidos = obtenerSerialesElegidos(producto);
+
+      if (elegidos.length > cantidad) {
+        serialesSeleccionados[producto.id] = elegidos.take(cantidad).toList();
+      }
+    });
+  }
+
+  void cambiarSerial(Producto producto, String serial, bool seleccionado) {
+    setState(() {
+      final elegidos = List<String>.from(obtenerSerialesElegidos(producto));
+
+      if (seleccionado) {
+        final cantidad = cantidadSeleccionada(producto);
+
+        if (elegidos.length >= cantidad) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Solo puedes seleccionar $cantidad seriales.'),
+            ),
+          );
+          return;
+        }
+
+        elegidos.add(serial);
+      } else {
+        elegidos.remove(serial);
+      }
+
+      serialesSeleccionados[producto.id] = elegidos;
+    });
+  }
+
+  List<Producto> productosDeVenta(List<Producto> disponibles) {
+    return disponibles
+        .where((producto) => cantidadSeleccionada(producto) > 0)
+        .toList();
+  }
+
+  double calcularTotal(List<Producto> productos) {
+    return productos.fold<double>(
+      0,
+      (total, producto) =>
+          total + (producto.precioVenta * cantidadSeleccionada(producto)),
+    );
+  }
+
   Future<void> confirmarVenta(List<Producto> disponibles) async {
     final cliente = clienteController.text.trim();
+    final cedula = cedulaController.text.trim();
+    final telefono = telefonoController.text.trim();
+    final direccion = direccionController.text.trim();
 
     if (cliente.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -61,34 +165,58 @@ class _SalesPageState extends State<SalesPage> {
       return;
     }
 
-    final productos =
-        disponibles.where((p) => seleccionados.contains(p.id)).toList();
+    if (cedula.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ingresa la cédula del cliente.')),
+      );
+      return;
+    }
+
+    if (telefono.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ingresa el teléfono del cliente.')),
+      );
+      return;
+    }
+
+    if (direccion.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Ingresa la dirección del cliente.')),
+      );
+      return;
+    }
+
+    final productos = productosDeVenta(disponibles);
 
     if (productos.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Selecciona al menos un equipo.')),
+        const SnackBar(content: Text('Selecciona al menos un producto.')),
       );
       return;
     }
 
-    final total = productos.fold<double>(
-      0,
-      (suma, producto) => suma + producto.precioVenta,
-    );
+    for (final producto in productos) {
+      if (tieneSeriales(producto) &&
+          obtenerSerialesElegidos(producto).length !=
+              cantidadSeleccionada(producto)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Selecciona los seriales de ${producto.marca} ${producto.modelo}.',
+            ),
+          ),
+        );
+        return;
+      }
+    }
 
+    final total = calcularTotal(productos);
     final abono = metodoPago == 'Crédito' ? obtenerAbono() : 0.0;
 
-    if (abono < 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('El abono no puede ser negativo.')),
-      );
-      return;
-    }
-
-    if (metodoPago == 'Crédito' && abono > total) {
+    if (metodoPago == 'Crédito' && (abono < 0 || abono > total)) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('El abono no puede superar el total de la venta.'),
+          content: Text('El abono no puede ser negativo ni superar el total.'),
         ),
       );
       return;
@@ -101,17 +229,41 @@ class _SalesPageState extends State<SalesPage> {
     try {
       await ventas.registrarVenta(
         cliente: cliente,
+        cedulaCliente: cedula,
+        telefonoCliente: telefono,
+        direccionCliente: direccion,
         metodoPago: metodoPago,
         productos: productos,
         abonoInicial: abono,
+        cantidades: {
+          for (final producto in productos)
+            producto.id: cantidadSeleccionada(producto),
+        },
+        serialesSeleccionados: {
+          for (final producto in productos)
+            producto.id: obtenerSerialesElegidos(producto),
+        },
+        caracteristicasAdicionales: {
+          for (final producto in productos)
+            producto.id:
+                caracteristicasControllers[producto.id]?.text.trim() ?? '',
+        },
       );
 
       if (!mounted) return;
 
       setState(() {
-        seleccionados.clear();
+        cantidades.clear();
+        serialesSeleccionados.clear();
         clienteController.clear();
+        cedulaController.clear();
+        telefonoController.clear();
+        direccionController.clear();
         abonoController.clear();
+
+        for (final controller in caracteristicasControllers.values) {
+          controller.clear();
+        }
       });
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -135,19 +287,259 @@ class _SalesPageState extends State<SalesPage> {
     }
   }
 
-  // Formulario de nueva venta.
-  Widget construirFormulario(List<Producto> disponibles) {
-    final seleccionadosProductos =
-        disponibles.where((p) => seleccionados.contains(p.id)).toList();
-
-    final total = seleccionadosProductos.fold<double>(
-      0,
-      (suma, producto) => suma + producto.precioVenta,
+  Widget filaResumen(String titulo, String valor, {bool destacado = false}) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          titulo,
+          style: TextStyle(
+            fontWeight: destacado ? FontWeight.bold : FontWeight.normal,
+            fontSize: destacado ? 16 : 14,
+          ),
+        ),
+        Text(
+          valor,
+          style: TextStyle(
+            fontWeight: destacado ? FontWeight.bold : FontWeight.w500,
+            fontSize: destacado ? 17 : 14,
+            color: destacado ? const Color(0xFF008B69) : Colors.black87,
+          ),
+        ),
+      ],
     );
+  }
 
+  Widget construirDatosCliente() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Datos del cliente',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: clienteController,
+          textCapitalization: TextCapitalization.words,
+          decoration: const InputDecoration(
+            labelText: 'Nombre completo del cliente',
+            prefixIcon: Icon(Icons.person_outline),
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: cedulaController,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: const InputDecoration(
+            labelText: 'Cédula del cliente',
+            prefixIcon: Icon(Icons.badge_outlined),
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: telefonoController,
+          keyboardType: TextInputType.phone,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: const InputDecoration(
+            labelText: 'Número telefónico',
+            prefixIcon: Icon(Icons.phone_outlined),
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          controller: direccionController,
+          textCapitalization: TextCapitalization.sentences,
+          minLines: 2,
+          maxLines: 3,
+          decoration: const InputDecoration(
+            labelText: 'Dirección del cliente',
+            hintText: 'Barrio, calle, carrera, número de casa...',
+            prefixIcon: Icon(Icons.location_on_outlined),
+            border: OutlineInputBorder(),
+            alignLabelWithHint: true,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget construirSelectorSeriales(Producto producto) {
+    final disponibles = obtenerSerialesDisponibles(producto);
+    final elegidos = obtenerSerialesElegidos(producto);
+    final cantidad = cantidadSeleccionada(producto);
+
+    if (disponibles.isEmpty || cantidad == 0) {
+      return const SizedBox.shrink();
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Selecciona $cantidad serial(es):',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 6),
+          ...disponibles.map((serial) {
+            return CheckboxListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              activeColor: const Color(0xFF00A67D),
+              title: Text(serial),
+              value: elegidos.contains(serial),
+              onChanged: (valor) {
+                cambiarSerial(producto, serial, valor == true);
+              },
+            );
+          }),
+          Text(
+            '${elegidos.length} de $cantidad seriales seleccionados',
+            style: TextStyle(
+              fontSize: 12,
+              color:
+                  elegidos.length == cantidad
+                      ? const Color(0xFF008B69)
+                      : Colors.orange.shade800,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget construirProducto(Producto producto) {
+    final cantidad = cantidadSeleccionada(producto);
+    final serializado = tieneSeriales(producto);
+    final subtotal = cantidad * producto.precioVenta;
+
+    return Card(
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${producto.marca} ${producto.modelo}'.trim(),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                    if (cantidad > 0)
+                      const Icon(Icons.check_circle, color: Color(0xFF00A67D)),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  producto.categoria,
+                  style: const TextStyle(color: Colors.black54),
+                ),
+                const SizedBox(height: 8),
+                Text('Disponibles: ${producto.cantidad} unidades'),
+                Text('Precio unitario: ${dinero(producto.precioVenta)}'),
+                if (serializado)
+                  const Text(
+                    'Este producto maneja serial individual.',
+                    style: TextStyle(fontSize: 12),
+                  )
+                else
+                  const Text(
+                    'Producto manejado por cantidad, sin serial.',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                const Divider(height: 22),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Cantidad a vender',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed:
+                          cantidad > 0
+                              ? () => cambiarCantidad(producto, cantidad - 1)
+                              : null,
+                      icon: const Icon(Icons.remove_circle_outline),
+                    ),
+                    Text(
+                      '$cantidad',
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    IconButton(
+                      onPressed:
+                          cantidad < producto.cantidad
+                              ? () => cambiarCantidad(producto, cantidad + 1)
+                              : null,
+                      icon: const Icon(Icons.add_circle_outline),
+                      color: const Color(0xFF00A67D),
+                    ),
+                  ],
+                ),
+                if (cantidad > 0) ...[
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Text(
+                      'Subtotal: ${dinero(subtotal)}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF008B69),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  const Text(
+                    'Características adicionales del producto',
+                    style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: controladorCaracteristicas(producto),
+                    minLines: 2,
+                    maxLines: 4,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      hintText:
+                          'Escribe aquí los detalles adicionales del producto...',
+                      border: OutlineInputBorder(),
+                      alignLabelWithHint: true,
+                      prefixIcon: Icon(Icons.description_outlined),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          if (serializado) construirSelectorSeriales(producto),
+        ],
+      ),
+    );
+  }
+
+  Widget construirFormulario(List<Producto> disponibles) {
+    final productos = productosDeVenta(disponibles);
+    final total = calcularTotal(productos);
     final abono = obtenerAbono();
-
-    final saldoPendiente = (total - abono) < 0 ? 0.0 : total - abono;
+    final saldo = (total - abono).clamp(0.0, double.infinity);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -156,22 +548,11 @@ class _SalesPageState extends State<SalesPage> {
           'Datos de la venta',
           style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
         ),
-
         const SizedBox(height: 16),
 
-        // Nombre del cliente.
-        TextField(
-          controller: clienteController,
-          decoration: const InputDecoration(
-            labelText: 'Nombre del cliente',
-            prefixIcon: Icon(Icons.person_outline),
-            border: OutlineInputBorder(),
-          ),
-        ),
+        construirDatosCliente(),
 
-        const SizedBox(height: 14),
-
-        // Método de pago.
+        const SizedBox(height: 18),
         DropdownButtonFormField<String>(
           value: metodoPago,
           decoration: const InputDecoration(
@@ -192,26 +573,20 @@ class _SalesPageState extends State<SalesPage> {
             if (value != null) {
               setState(() {
                 metodoPago = value;
-
-                if (metodoPago != 'Crédito') {
+                if (value != 'Crédito') {
                   abonoController.clear();
                 }
               });
             }
           },
         ),
-
-        // Información adicional cuando la venta es a crédito.
         if (metodoPago == 'Crédito') ...[
           const SizedBox(height: 16),
-
           TextField(
             controller: abonoController,
             keyboardType: TextInputType.number,
             inputFormatters: [MilesInputFormatter()],
-            onChanged: (_) {
-              setState(() {});
-            },
+            onChanged: (_) => setState(() {}),
             decoration: const InputDecoration(
               labelText: 'Abono inicial',
               hintText: 'Ejemplo: 150.000',
@@ -220,10 +595,7 @@ class _SalesPageState extends State<SalesPage> {
               border: OutlineInputBorder(),
             ),
           ),
-
           const SizedBox(height: 12),
-
-          // Resumen del crédito.
           Card(
             color: const Color(0xFFF1F8F5),
             child: Padding(
@@ -231,16 +603,12 @@ class _SalesPageState extends State<SalesPage> {
               child: Column(
                 children: [
                   filaResumen('Total de la venta', dinero(total)),
-
                   const SizedBox(height: 10),
-
                   filaResumen('Abono inicial', dinero(abono)),
-
                   const Divider(height: 22),
-
                   filaResumen(
                     'Saldo pendiente',
-                    dinero(saldoPendiente),
+                    dinero(saldo),
                     destacado: true,
                   ),
                 ],
@@ -248,48 +616,20 @@ class _SalesPageState extends State<SalesPage> {
             ),
           ),
         ],
-
         const SizedBox(height: 22),
-
         const Text(
-          'Equipos disponibles',
+          'Productos disponibles',
           style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
         ),
-
         const SizedBox(height: 8),
-
         if (disponibles.isEmpty)
           const Padding(
             padding: EdgeInsets.all(16),
-            child: Text('No hay equipos disponibles para vender.'),
+            child: Text('No hay productos disponibles para vender.'),
           )
         else
-          ...disponibles.map((producto) {
-            return Card(
-              child: CheckboxListTile(
-                value: seleccionados.contains(producto.id),
-                activeColor: const Color(0xFF00A67D),
-                title: Text('${producto.marca} ${producto.modelo}'),
-                subtitle: Text(
-                  'Serial: ${producto.serial}\n'
-                  'Precio: ${dinero(producto.precioVenta)}',
-                ),
-                onChanged: (marcado) {
-                  setState(() {
-                    if (marcado == true) {
-                      seleccionados.add(producto.id);
-                    } else {
-                      seleccionados.remove(producto.id);
-                    }
-                  });
-                },
-              ),
-            );
-          }),
-
+          ...disponibles.map(construirProducto),
         const SizedBox(height: 18),
-
-        // Total de la venta.
         Card(
           color: const Color(0xFFDFFFEF),
           child: Padding(
@@ -313,15 +653,12 @@ class _SalesPageState extends State<SalesPage> {
             ),
           ),
         ),
-
         const SizedBox(height: 18),
-
-        // Botón para confirmar.
         SizedBox(
           width: double.infinity,
           child: ElevatedButton.icon(
             onPressed:
-                guardando || seleccionados.isEmpty
+                guardando || productos.isEmpty
                     ? null
                     : () => confirmarVenta(disponibles),
             icon:
@@ -347,31 +684,6 @@ class _SalesPageState extends State<SalesPage> {
     );
   }
 
-  // Fila reutilizable para los valores del crédito.
-  Widget filaResumen(String titulo, String valor, {bool destacado = false}) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          titulo,
-          style: TextStyle(
-            fontWeight: destacado ? FontWeight.bold : FontWeight.normal,
-            fontSize: destacado ? 16 : 14,
-          ),
-        ),
-        Text(
-          valor,
-          style: TextStyle(
-            fontWeight: destacado ? FontWeight.bold : FontWeight.w500,
-            fontSize: destacado ? 17 : 14,
-            color: destacado ? const Color(0xFF008B69) : Colors.black87,
-          ),
-        ),
-      ],
-    );
-  }
-
-  // Historial de ventas.
   Widget construirHistorial() {
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
       stream: ventas.obtenerVentas(),
@@ -397,24 +709,26 @@ class _SalesPageState extends State<SalesPage> {
           itemBuilder: (context, index) {
             final venta = documentos[index].data();
 
-            final productos = List<Map<String, dynamic>>.from(
-              (venta['productos'] ?? []).map(
-                (item) => Map<String, dynamic>.from(item),
-              ),
-            );
+            final productos =
+                (venta['productos'] as List? ?? [])
+                    .map((item) => Map<String, dynamic>.from(item as Map))
+                    .toList();
 
             final fecha = (venta['fecha'] as Timestamp?)?.toDate();
-
             final metodo = venta['metodoPago'] ?? '';
-
             final total = (venta['total'] as num?)?.toDouble() ?? 0;
-
-            final totalAbonado =
-                (venta['totalAbonado'] as num?)?.toDouble() ?? 0;
-
-            final saldoPendiente =
+            final abonado = (venta['totalAbonado'] as num?)?.toDouble() ?? 0;
+            final saldo =
                 (venta['saldoPendiente'] as num?)?.toDouble() ??
                 (metodo == 'Crédito' ? total : 0);
+
+            final nombre = venta['cliente']?.toString() ?? 'Cliente';
+            final cedula =
+                venta['cedulaCliente']?.toString() ?? 'No registrado';
+            final telefono =
+                venta['telefonoCliente']?.toString() ?? 'No registrado';
+            final direccion =
+                venta['direccionCliente']?.toString() ?? 'No registrada';
 
             return Card(
               margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -423,43 +737,70 @@ class _SalesPageState extends State<SalesPage> {
                   backgroundColor: Color(0xFFDFFFEF),
                   child: Icon(Icons.receipt_long, color: Color(0xFF00A67D)),
                 ),
-
                 title: Text(
-                  venta['cliente'] ?? 'Cliente',
+                  nombre,
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
-
                 subtitle: Text(
-                  '${fecha?.toLocal().toString().substring(0, 16) ?? 'Fecha pendiente'}'
-                  '\n$metodo',
+                  '${fecha?.toLocal().toString().substring(0, 16) ?? 'Fecha pendiente'}\n$metodo',
                 ),
-
                 trailing: Text(
                   dinero(total),
                   style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
-
                 children: [
-                  // Resumen del crédito en el historial.
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    child: Card(
+                      color: const Color(0xFFF1F8F5),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Datos del cliente',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
+                                color: Color(0xFF008B69),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            filaResumen('Nombre', nombre),
+                            const SizedBox(height: 6),
+                            filaResumen('Cédula', cedula),
+                            const SizedBox(height: 6),
+                            filaResumen('Teléfono', telefono),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Dirección:',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                            Text(direccion),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                   if (metodo == 'Crédito')
                     Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 8,
-                      ),
+                      padding: const EdgeInsets.all(12),
                       child: Card(
                         color: const Color(0xFFF1F8F5),
                         child: Padding(
                           padding: const EdgeInsets.all(12),
                           child: Column(
                             children: [
-                              filaResumen('Total de la venta', dinero(total)),
-                              const SizedBox(height: 8),
-                              filaResumen('Abonado', dinero(totalAbonado)),
-                              const Divider(height: 20),
+                              filaResumen('Total', dinero(total)),
+                              filaResumen('Abonado', dinero(abonado)),
+                              const Divider(),
                               filaResumen(
                                 'Deuda pendiente',
-                                dinero(saldoPendiente),
+                                dinero(saldo),
                                 destacado: true,
                               ),
                             ],
@@ -467,15 +808,64 @@ class _SalesPageState extends State<SalesPage> {
                         ),
                       ),
                     ),
-
-                  // Productos incluidos en la venta.
                   ...productos.map((producto) {
+                    final cantidad =
+                        (producto['cantidad'] as num?)?.toInt() ?? 1;
+                    final precio =
+                        (producto['precioUnitario'] as num?)?.toDouble() ??
+                        (producto['precio'] as num?)?.toDouble() ??
+                        0;
+                    final subtotal =
+                        (producto['subtotal'] as num?)?.toDouble() ??
+                        precio * cantidad;
+
+                    final seriales =
+                        (producto['seriales'] as List? ?? [])
+                            .map((s) => s.toString())
+                            .where((s) => s.isNotEmpty)
+                            .toList();
+
+                    final serialAntiguo = producto['serial']?.toString() ?? '';
+
+                    final caracteristicas =
+                        producto['caracteristicasAdicionales']
+                            ?.toString()
+                            .trim() ??
+                        '';
+
                     return ListTile(
                       dense: true,
-                      title: Text('${producto['marca']} ${producto['modelo']}'),
-                      subtitle: Text('Serial: ${producto['serial']}'),
+                      title: Text(
+                        '${producto['marca'] ?? ''} ${producto['modelo'] ?? ''}',
+                      ),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Cantidad: $cantidad'),
+                          Text(
+                            'Seriales: ${seriales.isNotEmpty
+                                ? seriales.join(', ')
+                                : serialAntiguo.isNotEmpty
+                                ? serialAntiguo
+                                : 'No requiere serial'}',
+                          ),
+                          Text('Precio unitario: ${dinero(precio)}'),
+                          if (caracteristicas.isNotEmpty) ...[
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Características adicionales:',
+                              style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF008B69),
+                              ),
+                            ),
+                            Text(caracteristicas),
+                          ],
+                        ],
+                      ),
                       trailing: Text(
-                        dinero((producto['precio'] as num?)?.toDouble() ?? 0),
+                        dinero(subtotal),
+                        style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                     );
                   }),
@@ -507,11 +897,9 @@ class _SalesPageState extends State<SalesPage> {
                 Tab(icon: Icon(Icons.history), text: 'Historial'),
               ],
             ),
-
             Expanded(
               child: TabBarView(
                 children: [
-                  // Nueva venta.
                   StreamBuilder<List<Producto>>(
                     stream: inventario.obtenerProductos(),
                     builder: (context, snapshot) {
@@ -527,7 +915,10 @@ class _SalesPageState extends State<SalesPage> {
 
                       final disponibles =
                           snapshot.data!
-                              .where((p) => p.estado == 'disponible')
+                              .where(
+                                (p) =>
+                                    p.estado == 'disponible' && p.cantidad > 0,
+                              )
                               .toList();
 
                       return SingleChildScrollView(
@@ -536,8 +927,6 @@ class _SalesPageState extends State<SalesPage> {
                       );
                     },
                   ),
-
-                  // Historial.
                   construirHistorial(),
                 ],
               ),
@@ -549,7 +938,6 @@ class _SalesPageState extends State<SalesPage> {
   }
 }
 
-// Formateador de números con puntos de miles.
 class MilesInputFormatter extends TextInputFormatter {
   @override
   TextEditingValue formatEditUpdate(

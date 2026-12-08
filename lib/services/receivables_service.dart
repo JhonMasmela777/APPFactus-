@@ -6,6 +6,9 @@ class ReceivablesService {
   CollectionReference<Map<String, dynamic>> get _cuentas =>
       _db.collection('cuentas_por_cobrar');
 
+  CollectionReference<Map<String, dynamic>> get _ventas =>
+      _db.collection('ventas');
+
   Stream<QuerySnapshot<Map<String, dynamic>>> obtenerCuentas() {
     return _cuentas.orderBy('fechaCreacion', descending: true).snapshots();
   }
@@ -27,11 +30,15 @@ class ReceivablesService {
       throw Exception('El abono debe ser mayor que cero.');
     }
 
+    if (metodoPago.trim().isEmpty) {
+      throw Exception('Debes seleccionar un método de pago.');
+    }
+
     final cuentaRef = _cuentas.doc(cuentaId);
     final abonoRef = cuentaRef.collection('abonos').doc();
 
     await _db.runTransaction((transaction) async {
-      // 1. Consultar la cuenta.
+      // 1. Consultar la cuenta por cobrar.
       final cuentaSnapshot = await transaction.get(cuentaRef);
 
       if (!cuentaSnapshot.exists) {
@@ -56,12 +63,12 @@ class ReceivablesService {
       }
 
       // 2. Consultar la venta relacionada.
-      // En las ventas actuales, el ID de la cuenta y de la venta coinciden.
       final ventaId = cuenta['ventaId']?.toString();
 
-      final ventaRef = _db
-          .collection('ventas')
-          .doc(ventaId != null && ventaId.isNotEmpty ? ventaId : cuentaId);
+      final idVenta =
+          ventaId != null && ventaId.isNotEmpty ? ventaId : cuentaId;
+
+      final ventaRef = _ventas.doc(idVenta);
 
       final ventaSnapshot = await transaction.get(ventaRef);
 
@@ -69,46 +76,7 @@ class ReceivablesService {
         throw Exception('No se encontró la venta relacionada con esta cuenta.');
       }
 
-      final venta = ventaSnapshot.data()!;
-
-      final detalle =
-          (venta['productos'] as List<dynamic>? ?? [])
-              .map((item) => Map<String, dynamic>.from(item as Map))
-              .toList();
-
-      if (detalle.isEmpty) {
-        throw Exception('La venta no contiene productos relacionados.');
-      }
-
-      // 3. Obtener los documentos de los productos.
-      final referencias = <DocumentReference<Map<String, dynamic>>>[];
-
-      for (final item in detalle) {
-        final productoId = item['productoId']?.toString() ?? '';
-
-        if (productoId.isEmpty) {
-          throw Exception(
-            'Uno de los productos no tiene un identificador válido.',
-          );
-        }
-
-        referencias.add(_db.collection('productos').doc(productoId));
-      }
-
-      // Todas las lecturas se realizan antes de las escrituras.
-      final productosSnapshot = <DocumentSnapshot<Map<String, dynamic>>>[];
-
-      for (final referencia in referencias) {
-        final snapshot = await transaction.get(referencia);
-
-        if (!snapshot.exists) {
-          throw Exception('No se encontró uno de los productos de esta venta.');
-        }
-
-        productosSnapshot.add(snapshot);
-      }
-
-      // 4. Calcular los nuevos valores de la cuenta.
+      // 3. Calcular los nuevos valores financieros.
       final nuevoSaldo =
           (saldoActual - valor).clamp(0.0, double.infinity).toDouble();
 
@@ -116,80 +84,7 @@ class ReceivablesService {
 
       final nuevoEstado = nuevoSaldo <= 0 ? 'pagada' : 'pendiente';
 
-      // 5. Calcular cuánto del abono corresponde a cada producto.
-      final saldosProductos = <double>[];
-      final abonosProductos = <double>[];
-
-      for (final snapshot in productosSnapshot) {
-        final producto = snapshot.data()!;
-
-        final abonoActual = (producto['abonoInicial'] as num?)?.toDouble() ?? 0;
-
-        final precio = (producto['precioVenta'] as num?)?.toDouble() ?? 0;
-
-        final saldoProducto =
-            (producto['saldoPendiente'] as num?)?.toDouble() ??
-            (precio - abonoActual);
-
-        if (saldoProducto < 0) {
-          throw Exception('Se encontró un saldo de producto inválido.');
-        }
-
-        saldosProductos.add(saldoProducto);
-        abonosProductos.add(abonoActual);
-      }
-
-      final saldoTotalProductos = saldosProductos.fold<double>(
-        0,
-        (suma, saldo) => suma + saldo,
-      );
-
-      if (saldoTotalProductos + 0.01 < valor) {
-        throw Exception(
-          'Los saldos de los productos no coinciden con la cuenta. '
-          'No se realizó ningún cambio.',
-        );
-      }
-
-      double abonoDistribuido = 0;
-
-      for (int i = 0; i < productosSnapshot.length; i++) {
-        final referencia = referencias[i];
-
-        final saldoProducto = saldosProductos[i];
-        final abonoActual = abonosProductos[i];
-
-        double abonoProducto;
-
-        if (i == productosSnapshot.length - 1) {
-          abonoProducto = valor - abonoDistribuido;
-        } else {
-          abonoProducto =
-              saldoTotalProductos <= 0
-                  ? 0
-                  : valor * (saldoProducto / saldoTotalProductos);
-
-          abonoDistribuido += abonoProducto;
-        }
-
-        abonoProducto = abonoProducto.clamp(0.0, saldoProducto).toDouble();
-
-        final nuevoAbonoProducto = abonoActual + abonoProducto;
-
-        final nuevoSaldoProducto =
-            (saldoProducto - abonoProducto)
-                .clamp(0.0, double.infinity)
-                .toDouble();
-
-        transaction.update(referencia, {
-          // Este campo representa el abono acumulado del producto.
-          'abonoInicial': nuevoAbonoProducto,
-          'saldoPendiente': nuevoSaldoProducto,
-          'fechaUltimoAbono': FieldValue.serverTimestamp(),
-        });
-      }
-
-      // 6. Actualizar la cuenta por cobrar.
+      // 4. Actualizar la cuenta por cobrar.
       transaction.update(cuentaRef, {
         'saldoPendiente': nuevoSaldo,
         'totalAbonado': nuevoTotalAbonado,
@@ -197,17 +92,17 @@ class ReceivablesService {
         'fechaUltimoAbono': FieldValue.serverTimestamp(),
       });
 
-      // 7. Actualizar también la venta.
+      // 5. Actualizar los valores financieros de la venta.
       transaction.update(ventaRef, {
         'totalAbonado': nuevoTotalAbonado,
         'saldoPendiente': nuevoSaldo,
         'fechaUltimoAbono': FieldValue.serverTimestamp(),
       });
 
-      // 8. Registrar el movimiento en el historial.
+      // 6. Registrar el abono en el historial.
       transaction.set(abonoRef, {
         'valor': valor,
-        'metodoPago': metodoPago,
+        'metodoPago': metodoPago.trim(),
         'fecha': FieldValue.serverTimestamp(),
       });
     });

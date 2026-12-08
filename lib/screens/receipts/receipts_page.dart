@@ -23,6 +23,11 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
 
   static const Color verde = Color(0xFF00A67D);
 
+  static const String empresa = 'CompuGamer JS';
+  static const String propietario = 'Juan Camilo';
+  static const String telefonoEmpresa = '+57 318 222 43 90';
+  static const String direccionEmpresa = 'Calle 24 # 42 - 20';
+
   bool _procesandoPdf = false;
 
   @override
@@ -44,7 +49,6 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
       if (i > 0 && (entero.length - i) % 3 == 0) {
         buffer.write('.');
       }
-
       buffer.write(entero[i]);
     }
 
@@ -53,6 +57,13 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
 
   double _numero(dynamic valor) {
     return valor is num ? valor.toDouble() : 0.0;
+  }
+
+  String _texto(dynamic valor, {String defecto = 'No registrado'}) {
+    if (valor == null || valor.toString().trim().isEmpty) {
+      return defecto;
+    }
+    return valor.toString().trim();
   }
 
   String _fechaTexto(dynamic fechaRaw) {
@@ -68,9 +79,7 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
 
     final local = fecha.toLocal();
 
-    String dosDigitos(int numero) {
-      return numero.toString().padLeft(2, '0');
-    }
+    String dosDigitos(int numero) => numero.toString().padLeft(2, '0');
 
     return '${dosDigitos(local.day)}/${dosDigitos(local.month)}/${local.year} '
         '${dosDigitos(local.hour)}:${dosDigitos(local.minute)}';
@@ -119,8 +128,127 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
 
   String _nombreArchivo(String id) {
     final referencia = id.length > 8 ? id.substring(0, 8) : id;
+    return 'TecniCamilo_Comprobante_${referencia.toUpperCase()}';
+  }
 
-    return 'APPFactus_Comprobante_${referencia.toUpperCase()}';
+  // =====================================================
+  // INFORMACIÓN DETALLADA DE LOS PRODUCTOS
+  // =====================================================
+
+  String _nombreProducto(Map<String, dynamic> producto) {
+    final marca = _texto(producto['marca'], defecto: '');
+    final modelo = _texto(producto['modelo'], defecto: '');
+    final nombre = '$marca $modelo'.trim();
+
+    if (nombre.isNotEmpty) return nombre;
+
+    return _texto(producto['categoria'], defecto: 'Producto');
+  }
+
+  int _cantidadProducto(Map<String, dynamic> producto) {
+    final cantidad = producto['cantidad'];
+
+    if (cantidad is num && cantidad > 0) {
+      return cantidad.toInt();
+    }
+
+    final seriales = producto['seriales'];
+    if (seriales is List && seriales.isNotEmpty) {
+      return seriales.length;
+    }
+
+    return 1;
+  }
+
+  double _precioUnitario(Map<String, dynamic> producto) {
+    if (producto['precioUnitario'] is num) {
+      return _numero(producto['precioUnitario']);
+    }
+
+    return _numero(producto['precio']);
+  }
+
+  double _subtotalProducto(Map<String, dynamic> producto) {
+    if (producto['subtotal'] is num) {
+      return _numero(producto['subtotal']);
+    }
+
+    return _precioUnitario(producto) * _cantidadProducto(producto);
+  }
+
+  List<String> _serialesProducto(Map<String, dynamic> producto) {
+    final resultado = <String>[];
+
+    final seriales = producto['seriales'];
+
+    if (seriales is List) {
+      for (final serial in seriales) {
+        if (serial != null && serial.toString().trim().isNotEmpty) {
+          resultado.add(serial.toString().trim());
+        }
+      }
+    }
+
+    final serialIndividual = producto['serial'];
+
+    if (resultado.isEmpty &&
+        serialIndividual != null &&
+        serialIndividual.toString().trim().isNotEmpty) {
+      resultado.add(serialIndividual.toString().trim());
+    }
+
+    return resultado;
+  }
+
+  String _detalleSeriales(Map<String, dynamic> producto) {
+    final seriales = _serialesProducto(producto);
+
+    if (seriales.isEmpty) return 'No aplica';
+
+    return seriales.join(', ');
+  }
+
+  String _detalleCaracteristicas(Map<String, dynamic> producto) {
+    return _texto(producto['caracteristicasAdicionales'], defecto: '');
+  }
+
+  // =====================================================
+  // ENCABEZADO DEL COMPROBANTE PDF
+  // =====================================================
+
+  pw.Widget _encabezadoPdf() {
+    return pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.center,
+      children: [
+        pw.Text(
+          empresa,
+          style: pw.TextStyle(
+            fontSize: 27,
+            fontWeight: pw.FontWeight.bold,
+            color: PdfColors.teal,
+          ),
+        ),
+        pw.SizedBox(height: 4),
+        pw.Text(
+          'Propietario: $propietario',
+          style: const pw.TextStyle(fontSize: 10),
+        ),
+        pw.Text(
+          'Teléfono: $telefonoEmpresa',
+          style: const pw.TextStyle(fontSize: 10),
+        ),
+        pw.Text(
+          'Dirección: $direccionEmpresa',
+          style: const pw.TextStyle(fontSize: 10),
+        ),
+        pw.SizedBox(height: 12),
+        pw.Text(
+          'COMPROBANTE DE VENTA',
+          style: pw.TextStyle(fontSize: 15, fontWeight: pw.FontWeight.bold),
+        ),
+        pw.Divider(),
+      ],
+    );
   }
 
   // =====================================================
@@ -137,9 +265,13 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
     final productos = _productosDe(venta);
     final resumen = _resumenFinanciero(venta);
 
-    final cliente = (venta['cliente'] ?? 'No registrado').toString();
+    final cliente = _texto(venta['cliente']);
 
-    final metodoPago = (venta['metodoPago'] ?? 'No especificado').toString();
+    final cedula = _texto(venta['cedulaCliente']);
+    final telefono = _texto(venta['telefonoCliente']);
+    final direccion = _texto(venta['direccionCliente']);
+
+    final metodoPago = _texto(venta['metodoPago']);
 
     final total = resumen['total'] as double;
     final totalAbonado = resumen['totalAbonado'] as double;
@@ -152,42 +284,35 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
         margin: const pw.EdgeInsets.all(36),
         build:
             (context) => [
-              pw.Center(
-                child: pw.Text(
-                  'APPFactus',
-                  style: pw.TextStyle(
-                    fontSize: 26,
-                    fontWeight: pw.FontWeight.bold,
-                    color: PdfColors.teal,
-                  ),
+              _encabezadoPdf(),
+
+              pw.SizedBox(height: 12),
+
+              pw.Text(
+                'DATOS DEL CLIENTE',
+                style: pw.TextStyle(
+                  fontWeight: pw.FontWeight.bold,
+                  fontSize: 12,
                 ),
               ),
 
-              pw.SizedBox(height: 8),
+              pw.SizedBox(height: 7),
 
-              pw.Center(
-                child: pw.Text(
-                  'COMPROBANTE DE VENTA',
-                  style: pw.TextStyle(
-                    fontSize: 15,
-                    fontWeight: pw.FontWeight.bold,
-                  ),
-                ),
-              ),
-
-              pw.Divider(),
-
-              pw.SizedBox(height: 10),
-
-              pw.Text('Cliente: $cliente'),
+              pw.Text('Nombre completo: $cliente'),
+              pw.Text('Cédula: $cedula'),
+              pw.Text('Teléfono: $telefono'),
+              pw.Text('Dirección: $direccion'),
               pw.Text('Fecha: ${_fechaTexto(venta['fecha'])}'),
               pw.Text('Forma de pago: $metodoPago'),
 
               pw.SizedBox(height: 20),
 
               pw.Text(
-                'PRODUCTOS VENDIDOS',
-                style: pw.TextStyle(fontWeight: pw.FontWeight.bold),
+                'DETALLE DE PRODUCTOS VENDIDOS',
+                style: pw.TextStyle(
+                  fontWeight: pw.FontWeight.bold,
+                  fontSize: 12,
+                ),
               ),
 
               pw.SizedBox(height: 8),
@@ -195,9 +320,10 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
               pw.Table(
                 border: pw.TableBorder.all(color: PdfColors.grey400),
                 columnWidths: {
-                  0: const pw.FlexColumnWidth(3),
-                  1: const pw.FlexColumnWidth(2),
+                  0: const pw.FlexColumnWidth(4),
+                  1: const pw.FlexColumnWidth(1),
                   2: const pw.FlexColumnWidth(2),
+                  3: const pw.FlexColumnWidth(2),
                 },
                 children: [
                   pw.TableRow(
@@ -206,26 +332,39 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
                     ),
                     children: [
                       _celdaPdf('Producto', negrita: true),
-                      _celdaPdf('Serial', negrita: true),
-                      _celdaPdf('Precio', negrita: true),
+                      _celdaPdf('Cant.', negrita: true),
+                      _celdaPdf('Precio unit.', negrita: true),
+                      _celdaPdf('Subtotal', negrita: true),
                     ],
                   ),
 
                   ...productos.map((producto) {
-                    final nombre =
-                        '${producto['marca'] ?? ''} ${producto['modelo'] ?? ''}'
-                            .trim();
+                    final nombre = _nombreProducto(producto);
+                    final categoria = _texto(
+                      producto['categoria'],
+                      defecto: '',
+                    );
 
-                    final serial =
-                        (producto['serial'] ?? 'No registrado').toString();
+                    final seriales = _detalleSeriales(producto);
+                    final caracteristicas = _detalleCaracteristicas(producto);
 
-                    final precio = _numero(producto['precio']);
+                    final cantidad = _cantidadProducto(producto);
+                    final precio = _precioUnitario(producto);
+                    final subtotal = _subtotalProducto(producto);
+
+                    final detalle = <String>[
+                      if (categoria.isNotEmpty) 'Categoría: $categoria',
+                      'Serial(es): $seriales',
+                      if (caracteristicas.isNotEmpty)
+                        'Características: $caracteristicas',
+                    ].join('\n');
 
                     return pw.TableRow(
                       children: [
-                        _celdaPdf(nombre.isEmpty ? 'Producto' : nombre),
-                        _celdaPdf(serial),
+                        _celdaPdf('$nombre\n$detalle'),
+                        _celdaPdf('$cantidad'),
                         _celdaPdf(dinero(precio)),
+                        _celdaPdf(dinero(subtotal)),
                       ],
                     );
                   }),
@@ -278,7 +417,6 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
 
               if (observaciones.trim().isNotEmpty) ...[
                 pw.SizedBox(height: 20),
-
                 pw.Text(
                   'OBSERVACIONES',
                   style: pw.TextStyle(
@@ -286,9 +424,7 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
                     fontSize: 12,
                   ),
                 ),
-
                 pw.SizedBox(height: 6),
-
                 pw.Container(
                   width: double.infinity,
                   padding: const pw.EdgeInsets.all(10),
@@ -316,7 +452,7 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
 
               pw.Center(
                 child: pw.Text(
-                  'Comprobante comercial generado por APPFactus.',
+                  'Comprobante comercial generado por $empresa.',
                   style: const pw.TextStyle(
                     fontSize: 9,
                     color: PdfColors.grey600,
@@ -353,11 +489,11 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
 
   pw.Widget _celdaPdf(String texto, {bool negrita = false}) {
     return pw.Padding(
-      padding: const pw.EdgeInsets.all(7),
+      padding: const pw.EdgeInsets.all(6),
       child: pw.Text(
         texto,
         style: pw.TextStyle(
-          fontSize: 9,
+          fontSize: 8,
           fontWeight: negrita ? pw.FontWeight.bold : pw.FontWeight.normal,
         ),
       ),
@@ -453,6 +589,35 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
   }
 
   // =====================================================
+  // ENCABEZADO DE LA VISTA PREVIA
+  // =====================================================
+
+  Widget _encabezadoVistaPrevia() {
+    return Column(
+      children: [
+        Text(
+          empresa,
+          style: const TextStyle(
+            fontSize: 25,
+            fontWeight: FontWeight.bold,
+            color: verde,
+          ),
+        ),
+        Text('Propietario: $propietario', style: const TextStyle(fontSize: 12)),
+        Text(
+          'Teléfono: $telefonoEmpresa',
+          style: const TextStyle(fontSize: 12),
+        ),
+        Text(
+          'Dirección: $direccionEmpresa',
+          style: const TextStyle(fontSize: 12),
+        ),
+        const Divider(height: 24),
+      ],
+    );
+  }
+
+  // =====================================================
   // MOSTRAR COMPROBANTE
   // =====================================================
 
@@ -482,7 +647,6 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
               Text('Comprobante de venta'),
             ],
           ),
-
           content: SizedBox(
             width: 450,
             child: SingleChildScrollView(
@@ -490,58 +654,88 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  _encabezadoVistaPrevia(),
+
                   const Center(
                     child: Text(
-                      'APPFactus',
+                      'DATOS DEL CLIENTE',
                       style: TextStyle(
-                        fontSize: 23,
                         fontWeight: FontWeight.bold,
-                        color: verde,
+                        fontSize: 15,
                       ),
                     ),
                   ),
 
-                  const Divider(),
+                  const SizedBox(height: 10),
 
-                  Text('Cliente: ${venta['cliente'] ?? 'No registrado'}'),
+                  Text('Nombre: ${_texto(venta['cliente'])}'),
+                  Text('Cédula: ${_texto(venta['cedulaCliente'])}'),
+                  Text('Teléfono: ${_texto(venta['telefonoCliente'])}'),
+                  Text('Dirección: ${_texto(venta['direccionCliente'])}'),
                   Text('Fecha: ${_fechaTexto(venta['fecha'])}'),
-                  Text(
-                    'Forma de pago: ${venta['metodoPago'] ?? 'No especificado'}',
-                  ),
+                  Text('Forma de pago: ${_texto(venta['metodoPago'])}'),
 
-                  const Divider(),
+                  const Divider(height: 25),
 
                   const Text(
                     'PRODUCTOS VENDIDOS',
-                    style: TextStyle(fontWeight: FontWeight.bold),
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
                   ),
 
                   ...productos.map((producto) {
-                    final nombre =
-                        '${producto['marca'] ?? ''} ${producto['modelo'] ?? ''}'
-                            .trim();
+                    final nombre = _nombreProducto(producto);
+                    final categoria = _texto(
+                      producto['categoria'],
+                      defecto: '',
+                    );
+                    final seriales = _detalleSeriales(producto);
+                    final caracteristicas = _detalleCaracteristicas(producto);
 
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
+                    final cantidad = _cantidadProducto(producto);
+                    final precio = _precioUnitario(producto);
+                    final subtotal = _subtotalProducto(producto);
+
+                    return Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.symmetric(vertical: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF5F5F5),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.grey.shade300),
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            nombre.isEmpty ? 'Producto' : nombre,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            nombre,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.bold,
+                              fontSize: 14,
+                            ),
                           ),
 
-                          Text(
-                            'Serial: ${producto['serial'] ?? 'No registrado'}',
-                          ),
+                          if (categoria.isNotEmpty)
+                            Text('Categoría: $categoria'),
 
-                          Text('Valor: ${dinero(_numero(producto['precio']))}'),
+                          Text('Cantidad: $cantidad'),
+
+                          Text('Serial(es): $seriales'),
+
+                          if (caracteristicas.isNotEmpty)
+                            Text('Características: $caracteristicas'),
+
+                          const Divider(),
+
+                          _filaFinanciera('Precio unitario', dinero(precio)),
+
+                          _filaFinanciera('Subtotal', dinero(subtotal)),
                         ],
                       ),
                     );
                   }),
 
-                  const Divider(),
+                  const Divider(height: 25),
 
                   const Text(
                     'RESUMEN FINANCIERO',
@@ -575,7 +769,6 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
                           'ESTADO DE LA VENTA',
                           style: TextStyle(fontWeight: FontWeight.bold),
                         ),
-
                         Text(
                           estado.toUpperCase(),
                           style: TextStyle(
@@ -703,10 +896,8 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
         backgroundColor: verde,
         foregroundColor: Colors.white,
       ),
-
       body: Padding(
         padding: const EdgeInsets.all(16),
-
         child: Column(
           children: [
             TextField(
@@ -726,7 +917,6 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
             Expanded(
               child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
                 stream: servicio.obtenerComprobantes(),
-
                 builder: (context, snapshot) {
                   if (snapshot.hasError) {
                     return Center(
@@ -741,7 +931,6 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
                   }
 
                   final documentos = snapshot.data!.docs;
-
                   final busqueda = buscarController.text.toLowerCase();
 
                   final filtrados =
@@ -763,7 +952,6 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
 
                   return ListView.builder(
                     itemCount: filtrados.length,
-
                     itemBuilder: (context, index) {
                       final documento = filtrados[index];
                       final venta = documento.data();
@@ -773,7 +961,6 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
 
                       return Card(
                         margin: const EdgeInsets.only(bottom: 12),
-
                         child: ListTile(
                           leading: const CircleAvatar(
                             backgroundColor: Color(0xFFDFFFEF),
@@ -781,14 +968,14 @@ class _ReceiptsPageState extends State<ReceiptsPage> {
                           ),
 
                           title: Text(
-                            venta['cliente'] ?? 'Cliente',
+                            _texto(venta['cliente'], defecto: 'Cliente'),
                             style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
 
                           subtitle: Text(
                             '${_fechaTexto(venta['fecha'])}\n'
                             '${productos.length} producto(s) · '
-                            '${venta['metodoPago'] ?? ''}',
+                            '${_texto(venta['metodoPago'], defecto: '')}',
                           ),
 
                           isThreeLine: true,
